@@ -19,8 +19,8 @@ for(const word of ALL_WORDS){
   if(word.ex===word.ex2)errors.push(`${word.id}: 예문 중복`);
 }
 const repeated=[...seenExamples.entries()].filter(([,ids])=>ids.length>4);
-if(ALL_WORDS.length!==1100)errors.push(`단어 수 오류: ${ALL_WORDS.length}`);
-if(TOPICS.length!==55)errors.push(`단원 수 오류: ${TOPICS.length}`);
+if(ALL_WORDS.length!==600)errors.push(`단어 수 오류: ${ALL_WORDS.length}`);
+if(TOPICS.length!==30)errors.push(`단원 수 오류: ${TOPICS.length}`);
 
 console.log(`콘텐츠 감사: 단어 ${ALL_WORDS.length}, 예문 ${ALL_WORDS.length*2}, 단원 ${TOPICS.length}`);
 console.log(`자동검사 오류 ${errors.length}, 민감 맥락 수동검토 표식 ${review.length}, 과다 반복 예문 ${repeated.length}`);

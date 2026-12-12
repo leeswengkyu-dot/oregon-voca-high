@@ -1,8 +1,6 @@
 export const STAGES = [
-  { id: 'prep', level: 0, label: 'PREP', name: '예비고1', grade: '예비 고등학생', icon: '🚀', color: '#0f766e', target: 200, units: 10, description: '고등 영어를 시작하는 핵심 200단어', skills: '기본 독해 어휘 · 문맥 이해 · 철자', quizSize: 10, choices: 4 },
-  { id: 'grade1', level: 1, label: '고1', name: '고1', grade: '고등학교 1학년', icon: '📘', color: '#2563eb', target: 300, units: 15, description: '고1 모의고사 대비 핵심 어휘', skills: '기본 독해 · 어휘 추론 · 문장 적용', quizSize: 15, choices: 4 },
-  { id: 'grade2', level: 2, label: '고2', name: '고2', grade: '고등학교 2학년', icon: '📗', color: '#7c3aed', target: 300, units: 15, description: '고2 모의고사 대비 확장 어휘', skills: '문맥 분석 · 유의어 구별 · 빈칸 추론', quizSize: 15, choices: 4 },
-  { id: 'grade3', level: 3, label: '고3', name: '고3', grade: '고등학교 3학년', icon: '🎓', color: '#be123c', target: 300, units: 15, description: '고3 수능 대비 심화 어휘', skills: '수능 독해 · 고난도 문맥 · 어휘 완성', quizSize: 15, choices: 4 },
+  { id: 'grade1', level: 1, label: '고1', name: '고1 핵심 200', grade: '고등학교 1학년', icon: 'H1', color: '#0f766e', target: 200, units: 10, description: '고등 영어를 시작하는 수능 필수 200단어', skills: '기본 독해 · 문맥 이해 · 핵심 표현', quizSize: 10, choices: 4 },
+  { id: 'grade23', level: 2, label: '고2~3', name: '파이널 빈출 400', grade: '고등학교 2~3학년', icon: 'H2·3', color: '#075b3a', target: 400, units: 20, description: '모의고사와 수능에 반복 출제되는 주제별 400단어', skills: '수능 문맥 · 빈출 표현 · 혼동어 구별', quizSize: 15, choices: 4 },
 ];
 
 export const stageById = (id) => STAGES.find((stage) => stage.id === id) ?? STAGES[0];

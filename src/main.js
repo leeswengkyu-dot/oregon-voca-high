@@ -1,8 +1,9 @@
 import './style.css';
 import { STAGES, TOPICS, ALL_WORDS, WORD_BY_ID, topicById } from './data/words.js';
-import { stageById, wordProgress, levelProgress, masteryFor, masterySummary, reviewCandidates, quizForTopic, matchingWords, passingScore } from './data/levels.js';
+import { stageById, wordProgress, levelProgress, masteryFor, masterySummary, reviewCandidates, quizForTopic, matchingWords, passingScore, clozeExample } from './data/levels.js';
 import { SCENES, sceneById, sceneForUnit } from './data/scenes.js';
 import { LAB_INFO, CSAT_LEVELS, CSAT_TYPE_INFO, CSAT_ITEMS, labItems, csatItems } from './data/csat-labs.js';
+import { frequentExpressions, meaningSenses, confusableWords } from './data/learning-metadata.js';
 import { api, isOnline, isStudentSessionError, store } from './db.js';
 import { parseContentWorkbook } from './excel.js';
 
@@ -156,11 +157,40 @@ const state = {
   me: null,             // { id, name, class_name, acorns, badges, progress, token }
   sound: store.get('ovh_sound', true),
   subtitle: store.get('ovh_sub', true),
-  stage: stageById(store.get('ovh_stage', 'prep')).id,
+  stage: stageById(store.get('ovh_stage', 'grade1')).id,
   teacherPw: null,
   parentReady: false,
   restoreError: null,
 };
+const courseForClassName = (name='') => /고\s*[23]|고2|고3|2\s*[~～-]\s*3/i.test(name) ? 'grade23' : 'grade1';
+const displayClassName = (name='') => name.replace(/예비\s*고\s*1/gi, '고1 기초').replace(/고\s*2(?=반|\s|$)/gi, '고2~3 A').replace(/고\s*3(?=반|\s|$)/gi, '고2~3 B');
+const csatLevelForCourse = (course) => course === 'grade23' ? 'grade3' : 'grade1';
+const teacherCourseLearned = (student, course) => {
+  const counts = student.learned_by_stage || {};
+  if (course === 'grade1') return Math.min(200, Number(counts.grade1_course ?? counts.prep ?? counts.grade1 ?? 0));
+  return Math.min(400, Number(counts.grade23 ?? 0) || Number(counts.grade2 ?? 0) + Number(counts.grade3 ?? 0));
+};
+const diagnosticKey = (course) => `ovh_diagnostic:${state.me?.id || 'guest'}:${course}`;
+const reviewKey = () => `ovh_review_schedule:${state.me?.id || 'guest'}`;
+const reviewSchedule = () => store.get(reviewKey(), {});
+function recordReviewAnswers(kind, answers=[]) {
+  if (kind === 'learn' || kind === 'diagnostic') return;
+  const schedule = reviewSchedule(); const now = Date.now(); const gaps = [1, 3, 7, 14];
+  answers.forEach(({ id, ok }) => {
+    if (!id) return;
+    const row = schedule[id] || { streak: 0, step: 0, dueAt: now };
+    if (ok) {
+      row.streak += 1;
+      if (row.streak >= 3) { delete schedule[id]; return; }
+      row.step = Math.min(row.step + 1, gaps.length - 1);
+    } else {
+      row.streak = 0; row.step = 0;
+    }
+    row.dueAt = now + gaps[row.step] * 864e5;
+    row.lastType = kind; schedule[id] = row;
+  });
+  store.set(reviewKey(), schedule);
+}
 const session = {
   get: () => store.get('ovh_session', null),
   set: (v) => store.set('ovh_session', v),
@@ -174,6 +204,7 @@ async function restoreStudentSession() {
   try {
     const me = await api.state(saved.id, saved.token);
     state.me = me; state.restoreError = null; session.remember(me);
+    if (!store.get('ovh_course_chosen', false)) state.stage = courseForClassName(me.class_name);
     return true;
   } catch (error) {
     if (isStudentSessionError(error)) {
@@ -189,7 +220,7 @@ async function save(result) {
   result.requestId ||= crypto.randomUUID();const savedRoute=location.hash;
   for(;;){
     try{
-      const me=await api.saveResult(state.me.id,state.me.token,result),before=rankOf(state.me.acorns);state.me=me;session.remember(me);
+      const me=await api.saveResult(state.me.id,state.me.token,result),before=rankOf(state.me.acorns);state.me=me;session.remember(me);recordReviewAnswers(result.kind,result.words);
       document.getElementById('save-retry-banner')?.remove();
       if(location.hash!==savedRoute)return new Promise(()=>{});
       const after=rankOf(me.acorns);if(after.min>before.min)setTimeout(()=>{confetti();toast(`${after.icon} ${after.name}(으)로 승급했어요!`);},600);
@@ -206,9 +237,11 @@ const learnedIn = (topic) => topic.words.filter((w) => wordProgress(state.me.pro
 
 // ================= 라우터 =================
 const routes = {};
+let activeRouteTimer = null;
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 window.addEventListener('hashchange', render);
 async function render() {
+  if (activeRouteTimer) { clearInterval(activeRouteTimer); activeRouteTimer = null; }
   stopSpeak();
   if (api.needsPasswordSetup?.()) return routes.setPassword();
   const [path, ...args] = (location.hash.replace(/^#\/?/, '') || 'home').split('/');
@@ -258,7 +291,7 @@ routes.login = async () => {
   app.innerHTML = `<div class="login">
     <img class="login-logo" src="/logo.png" alt="뉴오리건영어학원">
     <h1 class="title-kid">Oregon Voca <span>High</span></h1>
-    <p class="sub">예비고1부터 고3까지, 오늘의 단어 학습을 시작하세요.</p>
+    <p class="sub">고1 핵심 200 · 고2~3 파이널 빈출 400</p>
     <form class="card form" id="f">
       <label>우리 반</label>
       <div class="class-pick" id="classes"><span class="muted">불러오는 중…</span></div>
@@ -268,7 +301,7 @@ routes.login = async () => {
       <input id="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" type="password" placeholder="••••" required>
       <p class="hint">처음이면 이름과 비밀번호를 정해 바로 학습할 수 있어요.</p>
       <p class="err" id="err"></p>
-      <button class="btn big primary" type="submit">학습 시작 🚀</button>
+      <button class="btn big primary" type="submit">학습 시작</button>
     </form>
     <a class="teacher-link" href="#/teacher">👩‍🏫 선생님 화면</a>
     ${isOnline ? '' : '<p class="demo">체험 모드: 기록이 이 기기에만 저장돼요</p>'}
@@ -279,7 +312,7 @@ routes.login = async () => {
     const box = $('#classes');
     if (!classes.length) { box.innerHTML = '<span class="muted">선생님이 반을 만들어야 해요</span>'; return; }
     if (!classes.some((c) => c.id === classId)) classId = null;
-    box.innerHTML = classes.map((c) => `<button type="button" class="chip ${c.id === classId ? 'on' : ''}" data-id="${c.id}">${esc(c.name)}</button>`).join('');
+    box.innerHTML = classes.map((c) => `<button type="button" class="chip ${c.id === classId ? 'on' : ''}" data-id="${c.id}">${esc(displayClassName(c.name))}</button>`).join('');
     box.onclick = (e) => {
       const b = e.target.closest('.chip'); if (!b) return;
       classId = Number(b.dataset.id); $$('.chip', box).forEach((x) => x.classList.toggle('on', x === b));
@@ -293,6 +326,7 @@ routes.login = async () => {
     try {
       const me = await api.enter(classId, $('#nm').value, $('#pin').value);
       state.me = me; session.remember(me); state.restoreError = null; store.set('ovh_last_class', classId);
+      state.stage = courseForClassName(me.class_name); store.set('ovh_stage', state.stage);
       speak('Welcome, explorer!');
       go('#/home');
     } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
@@ -346,9 +380,9 @@ routes.home = async () => {
     <div class="hero-row">
       <img src="/emblem.png" alt="" class="emblem">
       <div class="hero-txt">
-        <div class="academy">NEW OREGON 고등부</div>
+        <div class="academy">New Oregon English Academy</div>
         <div class="hello">${r.icon} <b>${esc(me.name)}</b> 학생, 반가워요!</div>
-        <div class="muted small">${esc(me.class_name)} · ${r.name}</div>
+        <div class="muted small">${esc(displayClassName(me.class_name))} · ${r.name}</div>
       </div>
       <button class="icon-btn" id="menu" aria-label="설정">⚙️</button>
     </div>
@@ -357,18 +391,19 @@ routes.home = async () => {
   </header>
 
   <nav class="stage-tabs">
-    ${STAGES.map((s) => `<button class="stage-tab ${s.id === state.stage ? 'on' : ''}" data-s="${s.id}"><span>${s.label} · ${s.icon} ${s.name}</span><small>${s.grade} · ${s.target}단어</small></button>`).join('')}
+    ${STAGES.map((s) => `<button class="stage-tab ${s.id === state.stage ? 'on' : ''}" data-s="${s.id}"><span class="course-code">${s.icon}</span><span><b>${s.label}</b><small>${s.name} · ${s.target}단어</small></span></button>`).join('')}
   </nav>
 
   <section class="level-summary" aria-label="선택한 레벨 학습 현황">
-    <div><span class="level-kicker">${stage.label} · ${stage.grade}</span><h2>${stage.description}</h2><p>${stage.skills}</p></div>
+    <div><span class="level-kicker">${stage.grade}</span><h2>${stage.description}</h2><p>${stage.skills}</p></div>
     <div class="level-counter"><strong>${lp.learned}<small> / ${lp.total}</small></strong><span>학습한 단어 · ${stage.units}개 단원</span></div>
     <div class="level-track" role="progressbar" aria-label="레벨 진도" aria-valuenow="${lp.learned}" aria-valuemin="0" aria-valuemax="${lp.total}"><i style="width:${lp.learned/lp.total*100}%"></i></div>
   </section>
+  ${store.get(diagnosticKey(stage.id), null) ? '' : `<section class="diagnostic-callout"><div><span class="diagnostic-mark">20</span><div><h2>먼저 실력을 확인해 보세요</h2><p>20문항 진단으로 새 단어와 복습 단어의 비율을 맞춥니다.</p></div></div><a class="btn primary" href="#/diagnostic/${stage.id}">진단 시작</a></section>`}
   <section class="study-focus" aria-label="오늘의 학습 추천">
     <div class="focus-copy">
       <span class="focus-icon" aria-hidden="true">🧠</span>
-      <div><span class="level-kicker">TODAY'S REVIEW</span><h2>오늘의 집중 복습</h2>
+      <div><span class="level-kicker">오늘의 추천</span><h2>오늘의 집중 복습</h2>
       <p>${reviewCount ? `틀렸거나 아직 익숙하지 않은 ${reviewCount}개 단어를 먼저 복습해 보세요.` : '현재 취약 단어가 없어요. 새 단원을 학습하면 맞춤 복습이 준비됩니다.'}</p></div>
     </div>
     <div class="mastery-strip" aria-label="단어 숙련도">
@@ -380,14 +415,14 @@ routes.home = async () => {
     <a class="btn primary review-start ${reviewCount ? '' : 'disabled'}" href="${reviewCount ? `#/review/${stage.id}` : '#/home'}" ${reviewCount ? '' : 'aria-disabled="true"'}>집중 복습 시작 →</a>
   </section>
   <section class="academy-labs" aria-labelledby="academy-labs-title">
-    <div class="section-head"><div><span class="level-kicker">CSAT FOUNDATION</span><h2 class="sec" id="academy-labs-title">🏛️ 수능 기초 연구소</h2></div><a href="#/csat/${state.stage}" class="mini-link">학년별 수능훈련 →</a></div>
+    <div class="section-head"><div><span class="level-kicker">수능 사고력</span><h2 class="sec" id="academy-labs-title">수능 기초 연구소</h2></div><a href="#/csat/${csatLevelForCourse(state.stage)}" class="mini-link">수능훈련 보기 →</a></div>
     <div class="lab-home-grid">
       ${Object.entries(LAB_INFO).map(([key,info])=>`<a class="lab-home-card ${key}" href="#/lab/${key}/core"><span>${info.icon}</span><div><b>${info.title}</b><small>${info.description}</small></div><i>기본 코스 →</i></a>`).join('')}
     </div>
   </section>
   <section>
     ${assignments.length ? `<div class="card assignment-card"><h2 class="sec">📌 선생님 과제</h2>${assignments.slice(0, 5).map((a) => `<a class="class-row" href="#/topic/${encodeURIComponent(a.unit_id)}"><b>${esc(a.title_ko || a.unit_id)}</b><span>${a.due_at ? new Date(a.due_at).toLocaleDateString('ko-KR') + '까지' : '기한 없음'} →</span></a>`).join('')}</div>` : ''}
-    <h2 class="sec">${stage.icon} ${stage.name} 단원 목록</h2>
+    <h2 class="sec">${stage.name} 단원 목록</h2>
     <div class="trail">
       ${topics.map((t, i) => {
         const n = learnedIn(t); const badge = me.badges.includes('topic:' + t.id);
@@ -401,15 +436,6 @@ routes.home = async () => {
     </div>
   </section>
 
-  ${SCENES.length ? `<section>
-    <h2 class="sec">🎬 상황 시뮬레이션</h2>
-    <div class="scene-grid">
-      ${SCENES.filter((s) => s.stage === state.stage).map((s) => `<a class="scene-card" href="#/scene/${s.id}" style="background:${s.bg}">
-        <span class="s-icon">${s.icon}</span><b>${s.name}</b>
-        <small>${s.label} · 📍 ${esc(s.location)} ${me.badges.includes('scene:' + s.id) ? '· 🏅' : ''}</small><small>🎯 ${esc(s.goal)}</small></a>`).join('')}
-    </div>
-  </section>` : ''}
-
   <section class="two">
     <div class="card">
       <h3>🏆 우리 반 누적 랭킹 TOP 10</h3>
@@ -422,7 +448,7 @@ routes.home = async () => {
   </section>
   <footer class="foot">뉴오리건영어학원 · New Oregon English Academy · <a href="/third-party-notices.txt" target="_blank" rel="noreferrer">콘텐츠 출처</a></footer>`;
 
-  $$('.stage-tab').forEach((b) => b.onclick = () => { state.stage = b.dataset.s; store.set('ovh_stage', state.stage); render(); });
+  $$('.stage-tab').forEach((b) => b.onclick = () => { state.stage = b.dataset.s; store.set('ovh_stage', state.stage); store.set('ovh_course_chosen', true); render(); });
   $('#menu').onclick = settingsSheet;
   try {
     const top = await api.classTop10(me.id, me.token);
@@ -466,16 +492,14 @@ function settingsSheet() {
 routes.topic = (id) => {
   const t = topicById(id); if (!t) return go('#/home');
   const badge = state.me.badges.includes('topic:' + t.id);
-  const unitScene = sceneForUnit(t.id);
   app.innerHTML = `${topbar(`${t.icon} ${t.name}`)}
   <div class="page">
     <div class="unit-intro"><span class="unit-hero-icon" aria-hidden="true">${t.icon}</span><div><span>${stageById(t.stage).label} · ${esc(t.en)}</span><h2>${esc(t.theme)}</h2><p>20개 핵심 단어를 의미·철자·문맥으로 익혀요.</p></div></div>
     <div class="modes">
-      <a class="mode m1" href="#/learn/${t.id}/0"><span class="mode-icon">🗂️</span><b>의미 카드</b><small>그림·뜻·예문을 5개씩 확인</small></a>
-      <a class="mode m2" href="#/match/${t.id}"><span class="mode-icon">🔗</span><b>짝 맞추기</b><small>영단어와 뜻을 정확히 연결</small></a>
+      <a class="mode m1" href="#/learn/${t.id}/0"><span class="mode-icon">Aa</span><b>단어·표현 학습</b><small>뜻·빈출 표현·두 예문을 5개씩 확인</small></a>
+      <a class="mode m2" href="#/match/${t.id}/practice"><span class="mode-icon">A=가</span><b>스피드 매칭</b><small>영어와 우리말을 제한시간 안에 연결</small></a>
       <a class="mode m3" href="#/spell/${t.id}"><span class="mode-icon">🔤</span><b>철자 조립</b><small>소리를 듣고 철자 완성</small></a>
       <a class="mode sentence-mode" href="#/sentence/${t.id}"><span class="mode-icon">🧠</span><b>문맥 빈칸 훈련</b><small>해석과 앞뒤 문맥을 보고 알맞은 단어 선택</small></a>
-      ${unitScene ? `<a class="mode m2 wide" href="#/scene/${unitScene.id}"><span>🎬</span><b>Unit 상황 미션</b><small>LEVEL ${unitScene.level} · ${esc(unitScene.name)}</small></a>` : ''}
       <a class="mode m5 wide" href="#/quiz/${t.id}"><span>${badge ? '🏅' : '🎯'}</span><b>단원 퀴즈</b><small>${badge ? '배지를 모았어요! 다시 도전할 수 있어요' : `${stageById(t.stage).quizSize}문제 중 ${passingScore(stageById(t.stage).quizSize)}개 이상 맞히면 배지!`}</small></a>
     </div>
     <section class="lesson-parts"><h2 class="sec">🌱 5개씩 집중 학습</h2><div class="part-grid">${Array.from({length:4},(_,part)=>{const cp=state.me.checkpoints?.[t.id+':'+part];return `<a href="#/learn/${t.id}/${part}" class="part-card ${cp?.complete?'complete':''}"><b>${cp?.complete?'✓':'📖'} 학습 ${part+1}</b><small>${t.words.slice(part*5,part*5+5).map(w=>esc(w.en)).join(' · ')}</small><span>${cp?.complete?'다시 만나기':cp?.index?'이어서 학습':'5개 단어 만나기'} →</span></a>`;}).join('')}</div></section>
@@ -488,11 +512,48 @@ routes.topic = (id) => {
   $$('.word-tile').forEach((b) => b.onclick = () => speak(b.dataset.en));
 };
 
-// ---- 초등 앱의 맞춤복습을 고등학생용 숙련도 훈련으로 적용 ----
+// ---- 첫 진단: 과정별 20문항으로 새 학습과 복습 비율을 조정 ----
+routes.diagnostic = (stageId) => {
+  const stage = stageById(stageId);
+  const stageWords = TOPICS.filter((topic) => topic.stage === stage.id).flatMap((topic) => topic.words);
+  if (!stageWords.length) return go('#/home');
+  const stride = Math.max(1, Math.floor(stageWords.length / 20));
+  const words = shuffle(Array.from({ length: 20 }, (_, index) => stageWords[Math.min(index * stride, stageWords.length - 1)]));
+  let index = 0; let score = 0; const log = [];
+  const finishDiagnostic = async () => {
+    const result = { score, total: words.length, completedAt: new Date().toISOString() };
+    store.set(diagnosticKey(stage.id), result);
+    await save({ kind: 'diagnostic', topic: stage.id, score, total: words.length, acorns: Math.ceil(score / 4), words: log });
+    const level = score >= 17 ? '상' : score >= 12 ? '중' : '기초';
+    finish({ title: `${stage.label} 진단 완료`, emoji: '✓', lines: [`20문항 중 <b>${score}문항</b> 정답 · 시작 수준 <b>${level}</b>`, '결과를 반영해 새 단어와 복습 단어를 추천합니다.'], acorns: Math.ceil(score / 4), back: '#/home', again: '#/diagnostic/' + stage.id });
+  };
+  const draw = () => {
+    const word = words[index]; const contextMode = index % 2 === 1;
+    const samePos = shuffle(stageWords.filter((item) => item.id !== word.id && item.partOfSpeech === word.partOfSpeech && item.ko !== word.ko));
+    const fallback = shuffle(stageWords.filter((item) => item.id !== word.id && item.ko !== word.ko));
+    const choices = shuffle([word, ...[...samePos, ...fallback].filter((item, i, list) => list.findIndex((x) => x.id === item.id) === i).slice(0, 3)]);
+    const cloze = clozeExample(word);
+    app.innerHTML = `${topbar(`${stage.label} 진단평가`, '#/home')}<div class="page center diagnostic-page"><div class="qhead"><span>${index + 1} / ${words.length}</span><span>정답 ${score}</span></div><div class="progress"><i style="width:${index / words.length * 100}%"></i></div><section class="diagnostic-question">${contextMode ? `<span class="question-type">문맥 추론</span><p class="context-sentence">${esc(cloze)}</p><p class="context-translation">${esc(word.exKo)}</p>` : `<span class="question-type">핵심 의미</span><h2>${esc(word.en)}</h2><p>가장 알맞은 뜻을 고르세요.</p>`}</section><div class="sentence-choices">${choices.map((item) => `<button class="sentence-choice" data-id="${esc(item.id)}">${esc(contextMode ? item.en : item.ko)}</button>`).join('')}</div><div id="diagnostic-feedback" class="sentence-feedback" role="status"></div><button class="btn primary" id="diagnostic-next" hidden>${index === words.length - 1 ? '결과 보기' : '다음 문제'}</button></div>`;
+    let checked = false;
+    $$('.sentence-choice').forEach((button) => button.onclick = () => {
+      if (checked) return; checked = true; const ok = button.dataset.id === word.id; log.push({ id: word.id, ok }); if (ok) score++;
+      $$('.sentence-choice').forEach((choice) => { choice.disabled = true; if (choice.dataset.id === word.id) choice.classList.add('right'); });
+      if (!ok) button.classList.add('wrong');
+      $('#diagnostic-feedback').innerHTML = `<b class="${ok ? 'good' : 'err'}">${ok ? '정확해요.' : '정답을 확인하세요.'}</b><span><strong>${esc(word.en)}</strong> · ${esc(word.ko)}</span><small>${esc(word.ex)}</small>`;
+      $('#diagnostic-next').hidden = false; beep(ok);
+    });
+    $('#diagnostic-next').onclick = () => { index++; if (index < words.length) draw(); else finishDiagnostic(); };
+  };
+  draw();
+};
+
+// ---- 맞춤복습: 오답을 다른 형식으로 다시 묻고 3회 연속 정답이면 졸업 ----
 routes.review = (stageId) => {
   const stage = stageById(stageId);
   const stageWords = TOPICS.filter((topic) => topic.stage === stage.id).flatMap((topic) => topic.words);
-  const words = reviewCandidates(state.me.progress, stageWords, 12);
+  const schedule = reviewSchedule(); const now = Date.now();
+  const due = stageWords.filter((word) => schedule[word.id] && Number(schedule[word.id].dueAt || 0) <= now);
+  const words = [...due, ...reviewCandidates(state.me.progress, stageWords, 12)].filter((word, index, list) => list.findIndex((item) => item.id === word.id) === index).slice(0, 12);
   if (!words.length) return go('#/home');
   let index = 0; let score = 0; const log = [];
   const draw = () => {
@@ -538,11 +599,11 @@ routes.learn = (id, partValue='0') => {
   const t=topicById(id);if(!t)return go('#/home');const part=Number(partValue);if(!Number.isInteger(part)||part<0||part>3)return go('#/topic/'+id);
   const words=t.words.slice(part*5,part*5+5),key=t.id+':'+part;
   const cp=state.me.checkpoints?.[key];let i=cp&&!cp.complete?Math.min(4,cp.index):0,flipped=false;const completionId=crypto.randomUUID();
-  const draw=()=>{const w=words[i];
+  const draw=()=>{const w=words[i];const expressions=frequentExpressions(w),senses=meaningSenses(w),confusables=confusableWords(w,ALL_WORDS);
     app.innerHTML=`${topbar('📖 다섯 단어 학습 '+(part+1),'#/topic/'+t.id)}<div class="page center">
       <p class="muted small">${stageById(t.stage).label} · ${t.name} · ${i+1} / ${words.length}</p>
       <div class="dots">${words.map((_,k)=>`<i class="${k===i?'on':k<i?'done':''}"></i>`).join('')}</div>
-      <button class="flash ${flipped?'flipped':''}" id="card" aria-label="${esc(w.en)} 카드 뒤집기"><span class="face front"><span class="meaning-icon xl" aria-hidden="true">${w.icon}</span><b class="word">${esc(w.en)}</b><small>카드를 누르면 뜻과 두 예문이 나와요</small></span><span class="face back"><span class="meaning-icon" aria-hidden="true">${w.icon}</span><b class="word">${esc(w.en)}</b><span class="ko">${esc(w.ko)}</span><span class="example-set"><span class="example-no">예문 1</span><span class="ex" data-example="0">${esc(w.ex)}</span>${state.subtitle?`<span class="ex-ko">${esc(w.exKo)}</span>`:''}</span><span class="example-set"><span class="example-no">예문 2</span><span class="ex second" data-example="1">${esc(w.ex2)}</span>${state.subtitle?`<span class="ex-ko">${esc(w.ex2Ko)}</span>`:''}</span></span></button>
+      <button class="flash ${flipped?'flipped':''}" id="card" aria-label="${esc(w.en)} 카드 뒤집기"><span class="face front"><span class="word-index">${String(w.order).padStart(3,'0')}</span><span class="meaning-icon xl" aria-hidden="true">${w.icon}</span><b class="word">${esc(w.en)}</b><small>${esc(w.partOfSpeech || '')} · 카드를 누르면 뜻과 수능 표현이 나와요</small></span><span class="face back"><span class="word-head"><b class="word">${esc(w.en)}</b><span>${esc(w.partOfSpeech || '')}</span></span><span class="sense-list">${senses.map((sense,index)=>`<span><b>${index+1}</b>${esc(sense)}</span>`).join('')}</span><span class="expression-box"><b>빈출 표현</b>${expressions.map((item)=>`<span>${esc(item)}</span>`).join('')}</span><span class="example-set"><span class="example-no">예문 1</span><span class="ex" data-example="0">${esc(w.ex)}</span>${state.subtitle?`<span class="ex-ko">${esc(w.exKo)}</span>`:''}</span><span class="example-set"><span class="example-no">예문 2</span><span class="ex second" data-example="1">${esc(w.ex2)}</span>${state.subtitle?`<span class="ex-ko">${esc(w.ex2Ko)}</span>`:''}</span>${confusables.length?`<span class="confusable-note"><b>혼동 주의</b> ${confusables.map(item=>`${esc(item.en)} · ${esc(item.ko)}`).join(' / ')}</span>`:''}</span></button>
       <div class="row-btns"><button class="btn" id="say">🔊 단어</button><button class="btn" id="slow">🐢 천천히</button><button class="btn" id="sent1">① 예문</button><button class="btn" id="sent2">② 예문</button><button class="btn" id="sent">💬 예문 2개 연속</button></div>
       <div class="row-btns"><button class="btn ghost" id="prev" ${i===0?'disabled':''}>◀ 이전</button><button class="btn primary" id="next">${i===words.length-1?'다 봤어요! ✅':'다음 ▶'}</button></div><p class="err" id="save-error" role="alert"></p><div id="vhelp"></div></div>`;
     const markExample=(index)=>{$$('[data-example]').forEach((node)=>node.classList.toggle('speaking',Number(node.dataset.example)===index));$('#sent').textContent=index<0?'💬 예문 2개 연속':`🔊 예문 ${index+1}/2 재생 중`;};
@@ -618,41 +679,49 @@ routes.quiz = (id) => {
   draw();
 };
 
-// ---- 짝 맞추기 ----
-routes.match = (id) => {
+// ---- 스피드 매칭: 영어와 우리말을 동시에 보고 제한시간 안에 연결 ----
+routes.match = (id, mode='practice') => {
   const t = topicById(id); if (!t) return go('#/home');
-  const words = matchingWords(t, 6);
-  if (!words.length) return go('#/topic/' + t.id);
-  const target = words.length;
-  const cards = shuffle(words.flatMap((w) => [{ w, side: 'ko' }, { w, side: 'en' }]));
-  let open = []; let found = 0; let tries = 0; let busy = false;
-  app.innerHTML = `${topbar('🃏 짝 맞추기', '#/topic/' + t.id)}
-  <div class="page center">
-    <p class="ask">영어 단어와 한글 뜻의 짝을 찾아요!</p>
-    <div class="qhead"><span>찾은 짝 <b id="found">0</b>/${target}</span><span>시도 <b id="tries">0</b></span></div>
-    <div class="memory">${cards.map((c, k) => `<button class="mcard" data-k="${k}" aria-label="카드 뒤집기"><span class="back">🌲</span><span class="front ${c.side === 'ko' ? 'match-ko' : 'match-en'}">${c.side === 'ko' ? `<b>${esc(c.w.ko)}</b><small>한글 뜻</small>` : `<b>${esc(c.w.en)}</b><small>English</small>`}</span></button>`).join('')}</div>
-  </div>`;
-  $$('.mcard').forEach((b) => b.onclick = () => {
-    const k = Number(b.dataset.k);
-    if (busy || b.classList.contains('open')) return;
-    b.classList.add('open'); open.push(k);
-    if (cards[k].side === 'en') speak(cards[k].w.en);
-    if (open.length < 2) return;
-    tries++; $('#tries').textContent = tries;
-    const [a, c] = open; open = [];
-    if (cards[a].w.id === cards[c].w.id) {
-      found++; $('#found').textContent = found; beep(true); speak(cards[a].w.en);
-      $$('.mcard').filter((x) => [a, c].includes(Number(x.dataset.k))).forEach((x) => x.classList.add('matched'));
-      if (found === target) setTimeout(async () => {
-        const stars = tries <= 8 ? 3 : tries <= 12 ? 2 : 1; const ac = 3 + stars;
-        await save({ kind: 'match', topic: t.id, score: target, total: tries, acorns: ac, words: words.map((w) => ({ id: w.id, ok: true })) });
-        finish({ title: '짝을 모두 찾았어요!', emoji: '🃏', stars, lines: [`${tries}번 만에 성공!`], acorns: ac, back: '#/topic/' + t.id, again: '#/match/' + t.id });
-      }, 700);
+  const modes = { practice: { label: '연습', seconds: 60 }, normal: { label: '실전', seconds: 45 }, challenge: { label: '도전', seconds: 30 } };
+  if (!modes[mode]) mode = 'practice';
+  const words = matchingWords(t, 6); if (!words.length) return go('#/topic/' + t.id);
+  const meanings = shuffle(words); const target = words.length; const missed = new Set();
+  let selected = null; let found = 0; let mistakes = 0; let combo = 0; let bestCombo = 0; let points = 0; let remaining = modes[mode].seconds; let finished = false;
+  const bestKey = `ovh_match_best:${state.me.id}:${t.id}:${mode}`;
+  const updateHud = () => {
+    if ($('#match-time')) $('#match-time').textContent = remaining;
+    if ($('#match-found')) $('#match-found').textContent = found;
+    if ($('#match-combo')) $('#match-combo').textContent = combo;
+    if ($('#match-score')) $('#match-score').textContent = points;
+  };
+  const finishMatch = async (complete) => {
+    if (finished) return; finished = true; if (activeRouteTimer) { clearInterval(activeRouteTimer); activeRouteTimer = null; }
+    const elapsed = modes[mode].seconds - remaining; const previous = store.get(bestKey, null);
+    const record = { complete, points, elapsed, mistakes, at: Date.now() };
+    if (!previous || points > previous.points || (points === previous.points && elapsed < previous.elapsed)) store.set(bestKey, record);
+    const acorns = complete ? Math.max(2, Math.min(10, 4 + bestCombo - mistakes)) : found;
+    await save({ kind: 'match_speed', topic: t.id, score: found, total: target, acorns, words: words.map((word) => ({ id: word.id, ok: !missed.has(word.id) && complete })) });
+    finish({ title: complete ? '스피드 매칭 완료' : '시간 종료', emoji: complete ? '✓' : '⏱', stars: complete ? (mistakes === 0 && remaining >= 10 ? 3 : mistakes <= 2 ? 2 : 1) : 0, lines: [`${found}/${target}쌍 · ${points}점 · 최고 콤보 ${bestCombo}`, mistakes ? `오답 ${mistakes}회는 다음 복습에 반영됩니다.` : '모든 짝을 정확히 연결했습니다.'], acorns, back: '#/topic/' + t.id, again: `#/match/${t.id}/${mode}` });
+  };
+  app.innerHTML = `${topbar('스피드 매칭', '#/topic/' + t.id)}<div class="page center match-page"><nav class="match-levels" aria-label="제한시간 선택">${Object.entries(modes).map(([key,item])=>`<a class="${key===mode?'on':''}" href="#/match/${t.id}/${key}"><b>${item.label}</b><small>${item.seconds}초</small></a>`).join('')}</nav><div class="match-hud"><span><small>남은 시간</small><b><i id="match-time">${remaining}</i>초</b></span><span><small>완성</small><b><i id="match-found">0</i>/${target}</b></span><span><small>콤보</small><b id="match-combo">0</b></span><span><small>점수</small><b id="match-score">0</b></span></div><p class="match-guide">왼쪽 영어를 누른 뒤 오른쪽 우리말 뜻을 연결하세요. 오답은 2초 감점됩니다.</p><div class="match-board"><div class="match-column english-column">${words.map((word,index)=>`<button class="match-choice match-en" data-id="${esc(word.id)}"><span>${String(index+1).padStart(2,'0')}</span><b>${esc(word.en)}</b></button>`).join('')}</div><div class="match-column korean-column">${meanings.map((word)=>`<button class="match-choice match-ko" data-id="${esc(word.id)}"><b>${esc(word.ko)}</b></button>`).join('')}</div></div></div>`;
+  $$('.match-en').forEach((button) => button.onclick = () => {
+    if (finished || button.classList.contains('matched')) return;
+    $$('.match-en').forEach((item) => item.classList.remove('selected')); button.classList.add('selected'); selected = button.dataset.id;
+    speak(words.find((word) => word.id === selected)?.en);
+  });
+  $$('.match-ko').forEach((button) => button.onclick = () => {
+    if (finished || !selected || button.classList.contains('matched')) return;
+    const englishButton = $$('.match-en').find((item) => item.dataset.id === selected); const ok = button.dataset.id === selected;
+    if (ok) {
+      found++; combo++; bestCombo = Math.max(bestCombo, combo); points += 100 + combo * 20 + Math.max(0, remaining); beep(true);
+      englishButton.classList.add('matched'); button.classList.add('matched'); englishButton.classList.remove('selected'); selected = null; updateHud();
+      if (found === target) setTimeout(() => finishMatch(true), 350);
     } else {
-      busy = true; beep(false);
-      setTimeout(() => { $$('.mcard').filter((x) => [a, c].includes(Number(x.dataset.k))).forEach((x) => x.classList.remove('open')); busy = false; }, 900);
+      mistakes++; combo = 0; remaining = Math.max(0, remaining - 2); missed.add(selected); beep(false); button.classList.add('wrong'); setTimeout(() => button.classList.remove('wrong'), 350); updateHud();
+      if (remaining <= 0) finishMatch(false);
     }
   });
+  activeRouteTimer = setInterval(() => { remaining--; updateHud(); if (remaining <= 0) finishMatch(false); }, 1000);
 };
 
 // ---- 스펠링 풍선 ----
@@ -898,13 +967,13 @@ routes.teacher = async () => {
     <div class="stat-row">
       <div class="stat"><b>${studs.length}</b><small>학생 수</small></div>
       <div class="stat"><b>${studs.filter((s) => s.week_sessions > 0).length}</b><small>이번 주 참여</small></div>
-      <div class="stat"><b>${studs.length ? Math.round(studs.reduce((t, s) => t + Number(s.learned), 0) / studs.length) : 0}</b><small>평균 익힌 단어</small></div>
+      <div class="stat"><b>${studs.length ? Math.round(studs.reduce((t, s) => t + STAGES.reduce((sum,stage)=>sum+teacherCourseLearned(s,stage.id),0), 0) / studs.length) : 0}</b><small>평균 익힌 단어</small></div>
     </div>
     <div class="table-wrap"><table class="tbl">
       <thead><tr><th>반</th><th>이름</th><th>포인트</th><th>7일 포인트</th><th>7일 학습</th><th>익힌 단어</th><th>배지</th><th>최근 접속</th><th></th></tr></thead>
       <tbody>${studs.map((s) => `<tr>
         <td>${esc(cname(s.class_id))}</td><td><b>${esc(s.name)}</b></td><td>${s.acorns}</td><td>${s.week_acorns}</td><td>${s.week_sessions}회</td>
-        <td>${s.learned}/${ALL_WORDS.length}<br><small>${STAGES.map(stage=>`${stage.label} ${s.learned_by_stage?.[stage.id]??0}/${stage.target}`).join(' · ')}</small></td><td>${(s.badges || []).length}</td><td>${fmt(s.last_active)}</td>
+        <td>${STAGES.reduce((sum,stage)=>sum+teacherCourseLearned(s,stage.id),0)}/${ALL_WORDS.length}<br><small>${STAGES.map(stage=>`${stage.label} ${teacherCourseLearned(s,stage.id)}/${stage.target}`).join(' · ')}</small></td><td>${(s.badges || []).length}</td><td>${fmt(s.last_active)}</td>
         <td class="acts"><button class="mini" data-act="detail" data-id="${s.id}" title="학습 상세">📊 상세</button><button class="mini" data-act="pin" data-id="${s.id}" title="비밀번호 재설정">🔑</button>
           <button class="mini" data-act="move" data-id="${s.id}" title="반 이동">↔️</button>
           <button class="mini" data-act="del" data-id="${s.id}" data-n="${esc(s.name)}" title="삭제">🗑️</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">아직 학생이 없어요. 학생이 첫 로그인하면 자동으로 등록돼요.</td></tr>'}</tbody>

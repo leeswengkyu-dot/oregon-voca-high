@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TOPICS, ALL_WORDS, WORD_BY_ID } from '../src/data/words.js';
 import { STAGES, stageById, wordProgress, levelProgress, masteryFor, masterySummary, reviewCandidates, quizForTopic, passingScore, normalizeSentence } from '../src/data/levels.js';
+import { FINAL400_WORDS, FINAL400_THEMES } from '../src/data/final400.js';
 
-test('four levels contain 200, 300, 300 and 300 learning entries', () => {
-  assert.equal(TOPICS.length, 55);
-  assert.equal(ALL_WORDS.length, 1100);
-  assert.equal(new Set(ALL_WORDS.map((word) => word.id)).size, 1100);
-  assert.deepEqual(STAGES.map((stage) => stage.target), [200, 300, 300, 300]);
-  assert.deepEqual(STAGES.map((stage) => stage.units), [10, 15, 15, 15]);
+test('student curriculum exposes high1 200 and high2-3 final 400', () => {
+  assert.equal(TOPICS.length, 30);
+  assert.equal(ALL_WORDS.length, 600);
+  assert.equal(new Set(ALL_WORDS.map((word) => word.id)).size, 600);
+  assert.deepEqual(STAGES.map((stage) => stage.target), [200, 400]);
+  assert.deepEqual(STAGES.map((stage) => stage.units), [10, 20]);
   for (const stage of STAGES) {
     const topics = TOPICS.filter((topic) => topic.stage === stage.id);
     assert.equal(topics.length, stage.units);
@@ -31,7 +32,7 @@ test('semantic icons replace the repeated abc placeholder', () => {
   assert.ok(new Set(ALL_WORDS.map((word) => word.icon)).size >= 20);
   assert.equal(ALL_WORDS.some((word) => word.icon === '🧩' && word.en !== 'integrate'), false);
   assert.ok(Math.max(...Object.values(Object.groupBy(ALL_WORDS, (word) => word.icon)).map((items) => items.length)) < 300);
-  assert.ok(new Set(TOPICS.map((topic) => topic.icon)).size >= 50);
+  assert.ok(new Set(TOPICS.map((topic) => topic.icon)).size >= 10);
   assert.ok(TOPICS.every((topic) => topic.theme?.length >= 4));
 });
 
@@ -61,8 +62,8 @@ test('every word has contextual examples, translations, and a part of speech', (
   }
 });
 
-test('prep list preserves the approved image order and boundaries', () => {
-  const prep = TOPICS.filter((topic) => topic.stage === 'prep').flatMap((topic) => topic.words);
+test('high1 list preserves the approved prep-image order and boundaries', () => {
+  const prep = TOPICS.filter((topic) => topic.stage === 'grade1').flatMap((topic) => topic.words);
   assert.equal(prep[0].en, 'abandon');
   assert.equal(prep[0].ko, '버리다, 포기하다');
   assert.equal(prep.at(-1).en, 'yield');
@@ -70,13 +71,21 @@ test('prep list preserves the approved image order and boundaries', () => {
   assert.equal(new Set(prep.map((word) => word.en.toLowerCase())).size, 200);
 });
 
-test('same spelling in different levels keeps independent progress IDs', () => {
-  const ability = ALL_WORDS.filter((word) => word.en.toLowerCase() === 'ability');
-  assert.ok(ability.length >= 2);
-  assert.equal(new Set(ability.map((word) => word.id)).size, ability.length);
-  const progress = { [ability[0].id]: [2, 1] };
-  assert.deepEqual(wordProgress(progress, ability[0]), [2, 1]);
-  assert.deepEqual(wordProgress(progress, ability[1]), [0, 0]);
+test('high2-3 final list keeps the approved 400-word theme order', () => {
+  const finalWords = TOPICS.filter((topic) => topic.stage === 'grade23').flatMap((topic) => topic.words).map((word) => word.en.toLowerCase());
+  assert.deepEqual(finalWords, FINAL400_WORDS);
+  assert.equal(new Set(finalWords).size, 400);
+  assert.deepEqual(FINAL400_THEMES.map((theme) => theme.end - theme.start), [100, 100, 100, 100]);
+  assert.equal(finalWords[3], 'applaud');
+  assert.equal(finalWords[262], 'opaque');
+  assert.equal(finalWords[373], 'precede');
+});
+
+test('legacy word ids are preserved for existing progress', () => {
+  const ability = ALL_WORDS.find((word) => word.en.toLowerCase() === 'ability');
+  assert.ok(ability.id.startsWith('prep-'));
+  const progress = { [ability.id]: [2, 1] };
+  assert.deepEqual(wordProgress(progress, ability), [2, 1]);
 });
 
 test('context quizzes have unique choices and include the answer', () => {
@@ -92,13 +101,13 @@ test('context quizzes have unique choices and include the answer', () => {
       assert.ok(question.cloze.includes('_____'), question.w.id);
     }
   }
-  assert.deepEqual(STAGES.map((stage) => passingScore(stage.quizSize)), [8, 12, 12, 12]);
+  assert.deepEqual(STAGES.map((stage) => passingScore(stage.quizSize)), [8, 12]);
 });
 
 test('level progress reaches exact denominators', () => {
   const progress = Object.fromEntries(ALL_WORDS.map((word) => [word.id, [1, 0]]));
   for (const stage of STAGES) assert.deepEqual(levelProgress(progress, TOPICS, stage.id), { learned: stage.target, total: stage.target });
-  assert.equal(stageById('invalid').id, 'prep');
+  assert.equal(stageById('invalid').id, 'grade1');
 });
 
 test('sentence checking preserves grammar and ignores terminal punctuation and case', () => {
