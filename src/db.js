@@ -75,6 +75,22 @@ const local = {
     s.checkpoints ||= {};s.token = uid(); s.last_active = Date.now(); lsave(d);
     return lstate(d, s);
   },
+  async enterCourse(course, name, pin) {
+    const d = ldb(); name = name.trim();
+    if (!name || name.length > 20) throw new Error('이름을 1~20자로 입력해 주세요');
+    if (!/^\d{4}$/.test(pin)) throw new Error('비밀번호는 숫자 4자리예요');
+    const classIds = course === 'grade23' ? [3, 4] : course === 'grade1' ? [1, 2] : [];
+    if (!classIds.length) throw new Error('반을 다시 골라 주세요');
+    const named = d.students.filter((item) => classIds.includes(item.class_id) && item.name === name);
+    let s = named.find((item) => item.pin === pin);
+    if (!s && named.length) throw new Error('비밀번호가 맞지 않아요');
+    if (!s) {
+      s = { id: uid(), class_id: classIds[0], name, pin, acorns: 0, badges: [], progress: {}, last_active: Date.now() };
+      d.students.push(s);
+    }
+    s.checkpoints ||= {}; s.token = uid(); s.last_active = Date.now(); lsave(d);
+    return lstate(d, s);
+  },
   async state(sid, token) {
     const d = ldb(); const s = d.students.find((x) => x.id === sid && x.token === token);
     if (!s) throw new Error('다시 로그인해 주세요');
@@ -97,7 +113,8 @@ const local = {
   async classTop10(sid, token) {
     const d = ldb(); const me = d.students.find((x) => x.id === sid && x.token === token);
     if (!me) throw new Error('다시 로그인해 주세요');
-    return d.students.filter((s) => s.class_id === me.class_id)
+    const classIds = [1, 2].includes(me.class_id) ? [1, 2] : [3, 4].includes(me.class_id) ? [3, 4] : [me.class_id];
+    return d.students.filter((s) => classIds.includes(s.class_id))
       .sort((a, b) => b.acorns - a.acorns || a.name.localeCompare(b.name) || String(a.id).localeCompare(String(b.id)))
       .slice(0, 10).map((s, index) => ({ rank_no: index + 1, name: s.name, acorns: s.acorns, is_me: s.id === sid }));
   },
@@ -176,6 +193,7 @@ const remote = {
   teacherVoiceConsent:(pw,sid,value)=>rpc('ovh_teacher_voice_consent',{p_pw:pw,p_sid:sid,p_value:value}),
   listClasses: () => rpc('ovh_list_classes', {}),
   async enter(classId,name,pin){await sb.auth.signOut();return rpc('ovh_student_enter',{p_class_id:classId,p_name:name,p_pin:pin});},
+  async enterCourse(course,name,pin){await sb.auth.signOut();return rpc('ovh_student_enter_course',{p_course:course,p_name:name,p_pin:pin});},
   state: (sid, token) => rpc('ovh_student_state', { p_sid: sid, p_token: token }),
   saveResult: (sid, token, r) => rpc('ovh_save_result_v2', {
     p_request_id:r.requestId,

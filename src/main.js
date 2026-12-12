@@ -163,7 +163,11 @@ const state = {
   restoreError: null,
 };
 const courseForClassName = (name='') => /고\s*[23]|고2|고3|2\s*[~～-]\s*3/i.test(name) ? 'grade23' : 'grade1';
-const displayClassName = (name='') => name.replace(/예비\s*고\s*1/gi, '고1 기초').replace(/고\s*2(?=반|\s|$)/gi, '고2~3 A').replace(/고\s*3(?=반|\s|$)/gi, '고2~3 B');
+const displayClassName = (name='') => courseForClassName(name) === 'grade23' ? '고2~3반' : '고1반';
+const COURSE_LOGIN_CHOICES = [
+  { id: 'grade1', name: '고1반' },
+  { id: 'grade23', name: '고2~3반' },
+];
 const csatLevelForCourse = (course) => course === 'grade23' ? 'grade3' : 'grade1';
 const teacherCourseLearned = (student, course) => {
   const counts = student.learned_by_stage || {};
@@ -308,14 +312,12 @@ routes.login = async () => {
   </div>`;
   let classId = store.get('ovh_last_class', null);
   try {
-    const classes = await api.listClasses();
     const box = $('#classes');
-    if (!classes.length) { box.innerHTML = '<span class="muted">선생님이 반을 만들어야 해요</span>'; return; }
-    if (!classes.some((c) => c.id === classId)) classId = null;
-    box.innerHTML = classes.map((c) => `<button type="button" class="chip ${c.id === classId ? 'on' : ''}" data-id="${c.id}">${esc(displayClassName(c.name))}</button>`).join('');
+    if (!COURSE_LOGIN_CHOICES.some((course) => course.id === classId)) classId = null;
+    box.innerHTML = COURSE_LOGIN_CHOICES.map((course) => `<button type="button" class="chip ${course.id === classId ? 'on' : ''}" data-id="${course.id}">${esc(course.name)}</button>`).join('');
     box.onclick = (e) => {
       const b = e.target.closest('.chip'); if (!b) return;
-      classId = Number(b.dataset.id); $$('.chip', box).forEach((x) => x.classList.toggle('on', x === b));
+      classId = b.dataset.id; $$('.chip', box).forEach((x) => x.classList.toggle('on', x === b));
     };
   } catch (e) { $('#classes').innerHTML = `<span class="err">반 목록을 못 불러왔어요 (${esc(e.message)})</span>`; }
   $('#f').onsubmit = async (e) => {
@@ -324,7 +326,7 @@ routes.login = async () => {
     if (!classId) { err.textContent = '우리 반을 골라 주세요'; return; }
     const btn = $('#f button[type=submit]'); btn.disabled = true;
     try {
-      const me = await api.enter(classId, $('#nm').value, $('#pin').value);
+      const me = await api.enterCourse(classId, $('#nm').value, $('#pin').value);
       state.me = me; session.remember(me); state.restoreError = null; store.set('ovh_last_class', classId);
       state.stage = courseForClassName(me.class_name); store.set('ovh_stage', state.stage);
       speak('Welcome, explorer!');
