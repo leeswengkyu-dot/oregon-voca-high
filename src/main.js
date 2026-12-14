@@ -632,10 +632,12 @@ function finish({ title, emoji, lines = [], acorns = 0, stars = 0, back, again, 
     <p class="earn">⭐ 포인트 +${acorns}</p>
     ${badge ? `<p class="new-badge">🏅 새 배지: ${badge}</p>` : ''}
     <div class="row-btns">
-      ${again ? `<a class="btn" href="${again}">🔁 다시 하기</a>` : ''}
-      <a class="btn primary" href="${back}">계속하기 ▶</a>
+      ${again ? '<button class="btn" id="result-again" type="button">🔁 다시 하기</button>' : ''}
+      <button class="btn primary" id="result-continue" type="button">계속하기 ▶</button>
     </div>
   </div>`;
+  if (again) $('#result-again').onclick = () => go(again);
+  $('#result-continue').onclick = () => go(back);
 }
 
 // ---- 단원 퀴즈 (듣고 고르기 + 보고 고르기) ----
